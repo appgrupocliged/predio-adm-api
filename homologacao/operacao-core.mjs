@@ -38,6 +38,10 @@ export async function prepararSolicitacao(catalogo, pedido) {
       new Set(items).size !== items.length) {
     throw erro("SERVICOS_INVALIDOS", "Serviço desconhecido ou repetido.");
   }
+  // Setores S.xx não recebem papel higiênico. Banheiros B.xx mantêm todas as opções.
+  if (local.unit_code === 'CLI-MCE' && local.local_code.startsWith('S.') && items.includes('Papel higiênico')) {
+    throw erro('SERVICOS_INVALIDOS', 'Papel higiênico não é uma opção para setores.');
+  }
   // Ordem canônica: reenvios com as mesmas opções têm o mesmo fingerprint.
   const servicos = SERVICOS_PERMITIDOS.filter(item => items.includes(item));
   const assunto = local.unit_code === "ADM-MCE"
