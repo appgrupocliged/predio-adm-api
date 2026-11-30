@@ -19,7 +19,7 @@ assert.equal(endoscopia.location_id,"CLI-MCE:B.10");
 assert.equal(endoscopia.local_name,"BANHEIRO SALA ACOLHIMENTO");
 const setorCTA=await prepararSolicitacao(catalogo,{...base,local_code:"S.01"});
 assert.equal(setorCTA.location_id,"CLI-MCE:S.01");
-assert.equal(setorCTA.local_name,"SALA CTA");
+assert.equal(setorCTA.local_name,"SALA CTA");\nfor(const code of ['S.01','S.02','S.03']){\n await assert.rejects(()=>prepararSolicitacao(catalogo,{...base,local_code:code,items:['Papel higiênico']}));\n const valid=await prepararSolicitacao(catalogo,{...base,local_code:code,items:['Papel toalha','limpeza']});\n assert.equal(valid.local_code,code);\n}\nconst banheiroComPapel=await prepararSolicitacao(catalogo,{...base,local_code:'B.05',items:['Papel higiênico']});\nassert.equal(banheiroComPapel.local_code,'B.05');
 for(const [codigo,nome] of [["S.02","SALA CME"],["S.03","SALA DE PREPARO"]]){
  const setor=await prepararSolicitacao(catalogo,{...base,local_code:codigo});
  assert.equal(setor.location_id,"CLI-MCE:"+codigo);
