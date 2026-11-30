@@ -44,9 +44,10 @@ export async function solicitarClinicaReal(request,env={}){
   pedido=await prepararSolicitacao(catalogo,JSON.parse(raw));
   if(pedido.unit_code!=='CLI-MCE')return reply({sucesso:false,mensagem:'Unidade não autorizada.'},403);
   // Liberação faseada: mesmo com integração ativa, só o local explicitamente autorizado pode abrir ticket.
-  // TODOS_9 permite B.01–B.09; TODOS_10 permite B.01–B.10; TODOS_11 libera também S.01.
+  // TODOS_9/10/11 preservam as liberações anteriores; TODOS_13 acrescenta S.02 e S.03.
   const liberacaoGeral=env.CLIGED_AMBIENTE==='clinica-producao'&&(
-   env.HML_CLINIC_LIVE_ALLOWED_LOCAL==='TODOS_11'||
+   env.HML_CLINIC_LIVE_ALLOWED_LOCAL==='TODOS_13'||
+   (env.HML_CLINIC_LIVE_ALLOWED_LOCAL==='TODOS_11'&&/^(?:B\.(?:0[1-9]|10)|S\.01)$/.test(pedido.local_code))||
    (env.HML_CLINIC_LIVE_ALLOWED_LOCAL==='TODOS_10'&&/^B\.(?:0[1-9]|10)$/.test(pedido.local_code))||
    (env.HML_CLINIC_LIVE_ALLOWED_LOCAL==='TODOS_9'&&/^B\.0[1-9]$/.test(pedido.local_code)));
   if(!liberacaoGeral&&env.HML_CLINIC_LIVE_ALLOWED_LOCAL!==pedido.local_code)

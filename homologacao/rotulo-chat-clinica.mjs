@@ -12,7 +12,9 @@ const ROTULOS_CLINICA = Object.freeze({
   'B.08': 'BANHEIRO — CONSULTÓRIO 4',
   'B.09': 'BANHEIRO — SALA DE EXAMES 2',
   'B.10': 'BANHEIRO — SALA ACOLHIMENTO',
-  'S.01': 'SETOR — SALA CTA'
+  'S.01': 'SETOR — SALA CTA',
+  'S.02': 'SETOR — SALA CME',
+  'S.03': 'SETOR — SALA DE PREPARO'
 });
 export function formatarLocalChatClinica(codigo) {
   return ROTULOS_CLINICA[codigo] ? codigo + ' — ' + ROTULOS_CLINICA[codigo] : String(codigo || 'não informado');

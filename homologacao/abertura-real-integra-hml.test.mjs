@@ -74,5 +74,24 @@ try{
  assert.ok(mensagemSetor.get('message').includes('Local: S.01 — SETOR — SALA CTA'));
  assert.ok(JSON.parse(calls[11].body).text.includes('Local: S.01 — SETOR — SALA CTA'));
  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM qr_requests').get().n,3);
- console.log('PASS: B.03, B.10 Acolhimento e S.01 CTA; abertura→TomTicket→Chat e flags compatíveis');
+ // Com o flag antigo, os dois novos setores ainda são bloqueados.
+ const cme={...payload,idempotency_key:'00000000-0000-4000-8000-000000000087',local_code:'S.02',items:['Papel toalha']};
+ const preparo={...payload,idempotency_key:'00000000-0000-4000-8000-000000000088',local_code:'S.03',items:['limpeza']};
+ assert.equal((await post(cme)).status,403);
+ assert.equal((await post(preparo)).status,403);
+ assert.equal(calls.length,12);
+ env.HML_CLINIC_LIVE_ALLOWED_LOCAL='TODOS_13';
+ for(const [novo,codigo,rotulo] of [[cme,'S.02','SETOR — SALA CME'],[preparo,'S.03','SETOR — SALA DE PREPARO']]){
+  const offset=calls.length;
+  const response=await post(novo);
+  assert.equal(response.status,201);
+  assert.equal((await response.json()).estado,'ABERTA');
+  assert.equal(calls.length,offset+4);
+  const bodyTicket=new URLSearchParams(calls[offset].body);
+  assert.equal(bodyTicket.get('subject'),'Solicitação - Clínica Matriz - '+codigo+' — '+rotulo);
+  assert.ok(bodyTicket.get('message').includes('Local: '+codigo+' — '+rotulo));
+  assert.ok(JSON.parse(calls[offset+3].body).text.includes('Local: '+codigo+' — '+rotulo));
+ }
+ assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM qr_requests').get().n,5);
+ console.log('PASS: B.03, B.10, S.01, S.02 e S.03 integrados com mocks e flags compatíveis');
 }finally{globalThis.fetch=old;sql.close();}
