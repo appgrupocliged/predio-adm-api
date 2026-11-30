@@ -27,7 +27,7 @@ assert.ok(places.every(v=>!v.url.includes('hml')&&!v.url.includes('predio-adm'))
 const home=await get('/clinica?unidade=CLI-MCE&local=B.01'),html=await home.text();
 assert.ok(html.includes('FAZER NOVA SOLICITAÇÃO'));
 assert.ok(html.includes('STATUS DA SOLICITAÇÃO'));
-assert.ok(!html.includes('🧪 HOMOLOGAÇÃO'));
+assert.ok(!html.includes('🧪 HOMOLOGAÇÃO'));\nassert.ok(html.includes("if(local.startsWith('S.'))"));\nassert.ok(html.includes("papel.closest('.option').style.display='none'"));\nassert.ok(html.includes("papel.disabled=true"));
 const finish=await get('/concluir'),finishHtml=await finish.text();
 assert.ok(!finishHtml.includes('CLÍNICA CLIGED — CONCLUSÃO REAL CONTROLADA'));
 assert.ok(finishHtml.includes('O atendimento foi registrado com sucesso.'));
