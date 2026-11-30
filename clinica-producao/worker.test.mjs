@@ -5,19 +5,23 @@ const env={CLIGED_AMBIENTE:'clinica-producao',HML_DB:{prepare(){throw Error('une
 async function get(path){return worker.fetch(new Request('https://cliged-qr-clinica.appgrupocliged.workers.dev'+path),env)}
 const root=await get('/');
 assert.equal(root.status,200);
-assert.equal((await root.json()).locais,11);
+assert.equal((await root.json()).locais,13);
 const catalog=await get('/catalogo');
-assert.equal((await catalog.json()).unidades[0].locais.length,11);
+assert.equal((await catalog.json()).unidades[0].locais.length,13);
 const codes=await get('/qr-codes.json');
 const places=(await codes.json()).locais;
-assert.equal(places.length,11);
-assert.equal(new Set(places.map(v=>v.url)).size,11);
+assert.equal(places.length,13);
+assert.equal(new Set(places.map(v=>v.url)).size,13);
 assert.ok(places.every(v=>v.url.startsWith('https://cliged-qr-clinica.appgrupocliged.workers.dev/clinica?')));
 assert.ok(places.every(v=>v.svg.includes('<svg')));
 assert.equal(places.find(v=>v.codigo==='B.10')?.nome,'BANHEIRO SALA ACOLHIMENTO');
 assert.equal(places.find(v=>v.codigo==='B.10')?.url,'https://cliged-qr-clinica.appgrupocliged.workers.dev/clinica?unidade=CLI-MCE&local=B.10');
 assert.equal(places.find(v=>v.codigo==='S.01')?.nome,'SALA CTA');
 assert.equal(places.find(v=>v.codigo==='S.01')?.url,'https://cliged-qr-clinica.appgrupocliged.workers.dev/clinica?unidade=CLI-MCE&local=S.01');
+assert.equal(places.find(v=>v.codigo==='S.02')?.nome,'SALA CME');
+assert.equal(places.find(v=>v.codigo==='S.03')?.nome,'SALA DE PREPARO');
+for(const code of ['S.02','S.03'])assert.equal(places.find(v=>v.codigo===code)?.url,'https://cliged-qr-clinica.appgrupocliged.workers.dev/clinica?unidade=CLI-MCE&local='+code);
+assert.deepEqual(places.slice(0,11).map(v=>v.codigo),[...Array.from({length:10},(_,i)=>'B.'+String(i+1).padStart(2,'0')),'S.01']);
 assert.deepEqual(places.slice(0,10).map(v=>v.codigo),Array.from({length:10},(_,i)=>'B.'+String(i+1).padStart(2,'0')));
 assert.ok(places.every(v=>!v.url.includes('hml')&&!v.url.includes('predio-adm')));
 const home=await get('/clinica?unidade=CLI-MCE&local=B.01'),html=await home.text();
