@@ -20,13 +20,18 @@ assert.equal(endoscopia.local_name,"BANHEIRO SALA ACOLHIMENTO");
 const setorCTA=await prepararSolicitacao(catalogo,{...base,local_code:"S.01"});
 assert.equal(setorCTA.location_id,"CLI-MCE:S.01");
 assert.equal(setorCTA.local_name,"SALA CTA");
+for(const [codigo,nome] of [["S.02","SALA CME"],["S.03","SALA DE PREPARO"]]){
+ const setor=await prepararSolicitacao(catalogo,{...base,local_code:codigo});
+ assert.equal(setor.location_id,"CLI-MCE:"+codigo);
+ assert.equal(setor.local_name,nome);
+}
 assert.match(setorCTA.mensagem,/Código do local: S\.01/);
 assert.equal(adm.location_id,"ADM-MCE:B.05");
 assert.notEqual(clinic.fingerprint,adm.fingerprint);
 for(const data of [
  {...base,idempotency_key:"same"},
  {...base,unit_code:"CLI-MCE",local_code:"B.11"},
- {...base,unit_code:"CLI-MCE",local_code:"S.02"},
+ {...base,unit_code:"CLI-MCE",local_code:"S.04"},
  {...base,items:[]},
  {...base,items:["Papel toalha","Papel toalha"]},
  {...base,items:["Apagar chamado"]},
