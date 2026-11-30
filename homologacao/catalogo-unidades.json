@@ -41,7 +41,9 @@
         "B.08": "CONSULTÓRIO 4",
         "B.09": "SALA EXAMES 2",
         "B.10": "BANHEIRO SALA ACOLHIMENTO",
-        "S.01": "SALA CTA"
+        "S.01": "SALA CTA",
+        "S.02": "SALA CME",
+        "S.03": "SALA DE PREPARO"
       }
     }
   }
