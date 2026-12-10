@@ -21,7 +21,7 @@ async function external(env,route,body,formData=false){
  const r=await fetch('https://api.tomticket.com/v2.0/ticket/'+route,
   {method:'POST',headers,body,redirect:'manual',signal:AbortSignal.timeout(12000)});
  const data=await r.json();
- return {ok:r.ok&&data.error!==true&&data.success!==false,data};
+ return {ok:r.ok&&data.error!==true&&data.success!==false,data,httpStatus:r.status};
 }
 // Leitura pontual para confirmar uma transferência cujo POST não pôde ser confirmado.
  // Nunca repete o POST /ticket/transfer nem usa nome como evidência.
@@ -171,9 +171,14 @@ export async function solicitarClinicaReal(request,env={}){
   try{
    const insertedLink=await external(env,'reply/customer',replyForm,true);
    linkConfirmado=insertedLink.ok;
-   if(!linkConfirmado)console.warn('CLINIC_LINK_REPLY_UNCERTAIN',{ticket_id:ticketId,http_status:null});
-  }catch{
-   console.warn('CLINIC_LINK_REPLY_UNCERTAIN',{ticket_id:ticketId,http_status:null});
+   if(!linkConfirmado)console.warn('CLINIC_LINK_REPLY_UNCERTAIN',{
+    ticket_id:ticketId,http_status:insertedLink.httpStatus,
+    api_error:insertedLink.data?.error===true,api_success:insertedLink.data?.success===true
+   });
+  }catch(e){
+   console.warn('CLINIC_LINK_REPLY_UNCERTAIN',{
+    ticket_id:ticketId,error_type:e?.name||'unknown'
+   });
   }
   if(!linkConfirmado){
    // Duas leituras curtas cobrem atraso de propagação do TomTicket sem repetir POST.
