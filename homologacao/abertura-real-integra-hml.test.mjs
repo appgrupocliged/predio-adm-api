@@ -18,7 +18,7 @@ const env={
 };
 const old=globalThis.fetch,calls=[];
 let transferMode='normal',detailMode='match';
-let replyMode='normal',replyDetailMode='confirmed';
+let replyMode='normal',replyDetailMode='confirmed',chatMode='normal';
 if(process.argv.includes('--clinica-producao'))env.CLIGED_AMBIENTE='clinica-producao';
 globalThis.fetch=async(url,init)=>{
  calls.push({url:String(url),body:init.body});
@@ -62,7 +62,8 @@ globalThis.fetch=async(url,init)=>{
   if(replyMode==='empty')return new Response('',{status:200});
   return new Response('{"success":true}');
  }
- if(String(url).startsWith('https://chat.googleapis.com/'))return new Response('{"name":"ok"}');
+ if(String(url).startsWith('https://chat.googleapis.com/'))
+  return chatMode==='error'?new Response('{"error":"temporarily unavailable"}',{status:503}):new Response('{"name":"ok"}');
  throw Error('External URL not expected');
 };
 const key='00000000-0000-4000-8000-000000000083';
@@ -169,35 +170,40 @@ try{
  // O fluxo só avança quando a resposta exata é encontrada, sem repetir o POST.
  transferMode='normal';detailMode='match';
  const cenariosResposta=[
-  ['B.01','timeout','confirmed',true],
-  ['B.02','bad-json','confirmed',true],
-  ['B.04','http-error','confirmed',true],
-  ['B.05','timeout','wrong-text',false],
-  ['B.06','timeout','wrong-sender',false],
-  ['B.07','timeout','wrong-ticket',false],
-  ['B.08','empty','unavailable',false],
-  ['B.09','normal','none',true]
+  // [local, modo POST reply/customer, resultado da consulta, Chat, resultado final]
+  ['B.01','timeout','confirmed','normal',true],
+  ['B.02','bad-json','confirmed','normal',true],
+  ['B.04','http-error','confirmed','normal',true],
+  ['B.05','timeout','wrong-text','normal',true],
+  ['B.06','timeout','wrong-sender','normal',true],
+  ['B.07','timeout','wrong-ticket','normal',true],
+  ['B.08','empty','unavailable','normal',true],
+  ['B.09','normal','none','normal',true],
+  ['B.10','timeout','none','error',false]
  ];
  for(let i=0;i<cenariosResposta.length;i++){
-  const [codigo,modoResposta,modoConsulta,liberado]=cenariosResposta[i];
-  replyMode=modoResposta;replyDetailMode=modoConsulta;
+  const [codigo,modoResposta,modoConsulta,modoChat,liberado]=cenariosResposta[i];
+  replyMode=modoResposta;replyDetailMode=modoConsulta;chatMode=modoChat;
   sql.prepare('DELETE FROM hml_clinic_live_rate WHERE location_id=?').run('CLI-MCE:'+codigo);
   const id='00000000-0000-4000-8000-'+String(97+i).padStart(12,'0');
   const request={...payload,idempotency_key:id,local_code:codigo,items:['Papel toalha']};
   const start=calls.length;
   const result=await post(request);
   assert.equal(result.status,liberado?201:503,codigo+' result');
+  const response=await result.json();
+  if(liberado&&modoResposta!=='normal'&&modoConsulta!=='confirmed')
+   assert.ok(response.mensagem.includes('Chat'),codigo+' Chat fallback');
   const trace=calls.slice(start);
   const count=x=>trace.filter(c=>c.url.includes(x)).length;
   assert.equal(count('/ticket/new'),1,codigo+' create once');
   assert.equal(count('/ticket/transfer'),1,codigo+' transfer once');
   assert.equal(count('/ticket/reply/customer'),1,codigo+' reply once');
-  assert.equal(count('/ticket/detail?'),modoResposta==='normal'?0:liberado?1:2,codigo+' detail reads');
-  assert.equal(count('https://chat.googleapis.com/'),liberado?1:0,codigo+' Chat only if confirmed');
+  assert.equal(count('/ticket/detail?'),modoResposta==='normal'?0:modoConsulta==='confirmed'?1:2,codigo+' detail reads');
+  assert.equal(count('https://chat.googleapis.com/'),1,codigo+' Chat even when TomTicket reply fails');
   const state=sql.prepare('SELECT state FROM qr_requests WHERE idempotency_key=?').get(id)?.state;
   const stage=sql.prepare('SELECT stage FROM hml_clinic_live_dispatch WHERE request_key=?').get(id)?.stage;
   assert.equal(state,liberado?'ABERTA':'ENVIO_INCERTO',codigo+' state');
-  assert.equal(stage,liberado?'ATIVO':'LINK_INCERTO',codigo+' stage');
+  assert.equal(stage,liberado?'ATIVO':'CHAT_INCERTO',codigo+' stage');
   assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM hml_real_completion_links WHERE request_key=?').get(id).n,1,codigo+' same link');
   const repeat=await post(request);
   assert.equal(repeat.status,liberado?200:409,codigo+' idempotent');
