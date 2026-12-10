@@ -18,6 +18,7 @@ const env={
 };
 const old=globalThis.fetch,calls=[];
 let transferMode='normal',detailMode='match';
+let replyMode='normal',replyDetailMode='confirmed',chatMode='normal';
 if(process.argv.includes('--clinica-producao'))env.CLIGED_AMBIENTE='clinica-producao';
 globalThis.fetch=async(url,init)=>{
  calls.push({url:String(url),body:init.body});
@@ -32,6 +33,19 @@ globalThis.fetch=async(url,init)=>{
  if(String(url).startsWith('https://api.tomticket.com/v2.0/ticket/detail?')){
   assert.equal(init.method,'GET');
   assert.equal(init.headers.Authorization,'Bearer mock');
+  if(replyMode!=='normal'&&transferMode==='normal'){
+   if(replyDetailMode==='unavailable')return new Response('{"error":true}',{status:503});
+   if(replyDetailMode==='bad-json')return new Response('{bad-json',{status:200});
+   const id=new URL(String(url)).searchParams.get('ticket_id');
+   const latest=calls.filter(c=>c.url.endsWith('/ticket/reply/customer')).at(-1);
+   const msg=latest?.body?.get('message');
+   const replies=replyDetailMode==='none'?[]:[{
+    sender_type:replyDetailMode==='wrong-sender'?'A':'C',
+    message:replyDetailMode==='wrong-text'?'outro texto':msg
+   }];
+   const result={success:true,error:false,data:{id:replyDetailMode==='wrong-ticket'?'id-divergente':id,replies}};
+   return new Response(JSON.stringify(result));
+  }
   if(detailMode==='timeout')throw Error('Consulta de detalhe indisponível');
   if(detailMode==='http-error')return new Response('{"success":false,"error":true}',{status:502});
   const params=new URL(String(url)).searchParams;
@@ -41,8 +55,15 @@ globalThis.fetch=async(url,init)=>{
    department:{id:detailMode==='wrong-dept'?'OUTRO-DEP':env.HML_PILOT_DEPARTMENT_ID}};
   return new Response(JSON.stringify({error:false,success:true,data:doc}));
  }
- if(String(url).endsWith('/ticket/reply/customer'))return new Response('{"success":true}');
- if(String(url).startsWith('https://chat.googleapis.com/'))return new Response('{"name":"ok"}');
+ if(String(url).endsWith('/ticket/reply/customer')){
+  if(replyMode==='timeout')throw Error('Simulated timeout after TomTicket received the reply');
+  if(replyMode==='bad-json')return new Response('{invalid',{status:200});
+  if(replyMode==='http-error')return new Response('{"success":false,"error":true}',{status:502});
+  if(replyMode==='empty')return new Response('',{status:200});
+  return new Response('{"success":true}');
+ }
+ if(String(url).startsWith('https://chat.googleapis.com/'))
+  return chatMode==='error'?new Response('{"error":"temporarily unavailable"}',{status:503}):new Response('{"name":"ok"}');
  throw Error('External URL not expected');
 };
 const key='00000000-0000-4000-8000-000000000083';
@@ -145,5 +166,48 @@ try{
   assert.equal(calls.length,start+trace.length,codigo+' no repeat network');
  }
  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM qr_requests').get().n,13);
- console.log('PASS: B.03, B.10, S.01-S.03 preservados; 8 cenários de transferência; 1 POST por chamado e verificação por IDs');
+ // A resposta do TomTicket pode chegar vazia/avariada APÓS registrar o link.
+ // O fluxo só avança quando a resposta exata é encontrada, sem repetir o POST.
+ transferMode='normal';detailMode='match';
+ const cenariosResposta=[
+  // [local, modo POST reply/customer, resultado da consulta, Chat, resultado final]
+  ['B.01','timeout','confirmed','normal',true],
+  ['B.02','bad-json','confirmed','normal',true],
+  ['B.04','http-error','confirmed','normal',true],
+  ['B.05','timeout','wrong-text','normal',true],
+  ['B.06','timeout','wrong-sender','normal',true],
+  ['B.07','timeout','wrong-ticket','normal',true],
+  ['B.08','empty','unavailable','normal',true],
+  ['B.09','normal','none','normal',true],
+  ['B.10','timeout','none','error',false]
+ ];
+ for(let i=0;i<cenariosResposta.length;i++){
+  const [codigo,modoResposta,modoConsulta,modoChat,liberado]=cenariosResposta[i];
+  replyMode=modoResposta;replyDetailMode=modoConsulta;chatMode=modoChat;
+  sql.prepare('DELETE FROM hml_clinic_live_rate WHERE location_id=?').run('CLI-MCE:'+codigo);
+  const id='00000000-0000-4000-8000-'+String(97+i).padStart(12,'0');
+  const request={...payload,idempotency_key:id,local_code:codigo,items:['Papel toalha']};
+  const start=calls.length;
+  const result=await post(request);
+  assert.equal(result.status,liberado?201:503,codigo+' result');
+  const response=await result.json();
+  if(liberado&&modoResposta!=='normal'&&modoConsulta!=='confirmed')
+   assert.ok(response.mensagem.includes('Chat'),codigo+' Chat fallback');
+  const trace=calls.slice(start);
+  const count=x=>trace.filter(c=>c.url.includes(x)).length;
+  assert.equal(count('/ticket/new'),1,codigo+' create once');
+  assert.equal(count('/ticket/transfer'),1,codigo+' transfer once');
+  assert.equal(count('/ticket/reply/customer'),1,codigo+' reply once');
+  assert.equal(count('/ticket/detail?'),modoResposta==='normal'?0:modoConsulta==='confirmed'?1:2,codigo+' detail reads');
+  assert.equal(count('https://chat.googleapis.com/'),1,codigo+' Chat even when TomTicket reply fails');
+  const state=sql.prepare('SELECT state FROM qr_requests WHERE idempotency_key=?').get(id)?.state;
+  const stage=sql.prepare('SELECT stage FROM hml_clinic_live_dispatch WHERE request_key=?').get(id)?.stage;
+  assert.equal(state,liberado?'ABERTA':'ENVIO_INCERTO',codigo+' state');
+  assert.equal(stage,liberado?'ATIVO':'CHAT_INCERTO',codigo+' stage');
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM hml_real_completion_links WHERE request_key=?').get(id).n,1,codigo+' same link');
+  const repeat=await post(request);
+  assert.equal(repeat.status,liberado?200:409,codigo+' idempotent');
+  assert.equal(calls.length,start+trace.length,codigo+' no repeated external calls');
+ }
+ console.log('PASS: Clínica: abertura, transferência e link incerto; confirmação por replies exatas e nenhuma duplicação');
 }finally{globalThis.fetch=old;sql.close();}

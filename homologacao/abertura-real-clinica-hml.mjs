@@ -21,7 +21,7 @@ async function external(env,route,body,formData=false){
  const r=await fetch('https://api.tomticket.com/v2.0/ticket/'+route,
   {method:'POST',headers,body,redirect:'manual',signal:AbortSignal.timeout(12000)});
  const data=await r.json();
- return {ok:r.ok&&data.error!==true&&data.success!==false,data};
+ return {ok:r.ok&&data.error!==true&&data.success!==false,data,httpStatus:r.status};
 }
 // Leitura pontual para confirmar uma transferência cujo POST não pôde ser confirmado.
  // Nunca repete o POST /ticket/transfer nem usa nome como evidência.
@@ -42,6 +42,25 @@ async function transferenciaConfirmadaNoTomTicket(env,ticketId){
   return String(info.id||'')===ticketId&&
    String(info.operator?.id||'')===String(env.HML_PILOT_OPERATOR_ID)&&
    String(info.department?.id||'')===String(env.HML_PILOT_DEPARTMENT_ID);
+ }catch{return false;}
+}
+// Consulta de leitura: só confirma a resposta quando o link exato estiver nas replies do chamado.
+// Jamais publica o token nos logs ou reenvia uma resposta de resultado incerto.
+async function confirmarLinkPublicado(env,ticketId,mensagem){
+ try{
+  const url=new URL('https://api.tomticket.com/v2.0/ticket/detail');
+  url.searchParams.set('ticket_id',ticketId);
+  const r=await fetch(url.toString(),{
+   method:'GET',headers:{Authorization:'Bearer '+env.HML_TOMTICKET_TOKEN,Accept:'application/json'},
+   redirect:'manual',signal:AbortSignal.timeout(5000)
+  });
+  if(!r.ok)return false;
+  const result=await r.json();
+  if(!result||result.error===true||result.success===false||
+     String(result.data?.id||'')!==ticketId||!Array.isArray(result.data.replies))return false;
+  const norm=x=>x.replace(/\r\n/g,'\n').trim();
+  return result.data.replies.some(x=>x&&x.sender_type==='C'&&
+   typeof x.message==='string'&&norm(x.message)===norm(mensagem));
  }catch{return false;}
 }
 async function hash(s){
@@ -142,15 +161,39 @@ export async function solicitarClinicaReal(request,env={}){
     .bind(await hash(token),key,Math.floor(Date.now()/1000)+30*24*3600).run();
    if(!(linkSaved.meta?.changes>0))return uncertain(env,key,'LINKANDO','LINK_INCERTO','Link de conclusão já reservado.');
   }catch{return uncertain(env,key,'LINKANDO','LINK_INCERTO','Não foi possível criar o link de conclusão.');}
-  let insertedLink;
   // TomTicket exige multipart/form-data em /v2.0/ticket/reply/customer.
-  // Em caso de resultado incerto, nao repetir o envio automaticamente.
+  // Um resultado incerto deve ser VERIFICADO, jamais reenviado automaticamente.
+  const mensagemConclusao='🔗 CONCLUIR SOLICITAÇÃO:\n\n'+link;
   const replyForm=new FormData();
   replyForm.append('ticket_id',ticketId);
-  replyForm.append('message','🔗 CONCLUIR SOLICITAÇÃO:\n\n'+link);
-  try{insertedLink=await external(env,'reply/customer',replyForm,true);}
-  catch{return uncertain(env,key,'LINKANDO','LINK_INCERTO','Link não confirmado no TomTicket.');}
-  if(!insertedLink.ok)return uncertain(env,key,'LINKANDO','LINK_INCERTO','Link não confirmado no TomTicket.');
+  replyForm.append('message',mensagemConclusao);
+  let linkConfirmado=false;
+  try{
+   const insertedLink=await external(env,'reply/customer',replyForm,true);
+   linkConfirmado=insertedLink.ok;
+   if(!linkConfirmado)console.warn('CLINIC_LINK_REPLY_UNCERTAIN',{
+    ticket_id:ticketId,http_status:insertedLink.httpStatus,
+    api_error:insertedLink.data?.error===true,api_success:insertedLink.data?.success===true
+   });
+  }catch(e){
+   console.warn('CLINIC_LINK_REPLY_UNCERTAIN',{
+    ticket_id:ticketId,error_type:e?.name||'unknown'
+   });
+  }
+  if(!linkConfirmado){
+   // Duas leituras curtas cobrem atraso de propagação do TomTicket sem repetir POST.
+   for(let i=0;i<2&&!linkConfirmado;i++){
+    if(i)await new Promise(resolve=>setTimeout(resolve,450));
+    linkConfirmado=await confirmarLinkPublicado(env,ticketId,mensagemConclusao);
+   }
+   console.warn(linkConfirmado?'CLINIC_LINK_CONFIRMED_BY_DETAIL':'CLINIC_LINK_UNCONFIRMED',{ticket_id:ticketId});
+  }
+  // Contingência: se TomTicket não confirmar a resposta, o link já reservado
+  // permanece único e pode ser entregue pelo Google Chat (sem repetir o POST).
+  // O estado só vira ABERTA se o Chat confirmar o recebimento do link.
+  const linkTomTicketPendente=!linkConfirmado;
+  if(linkTomTicketPendente)
+   console.warn('CLINIC_LINK_CHAT_FALLBACK',{ticket_id:ticketId});
   await change(db,key,'LINKANDO','LINKADO');
   await change(db,key,'LINKADO','CHAT_INICIADO');
   try{
@@ -165,7 +208,9 @@ export async function solicitarClinicaReal(request,env={}){
   await change(db,key,'CHAT_INICIADO','ATIVO');
   await db.prepare("UPDATE qr_requests SET state='ABERTA',updated_at=CURRENT_TIMESTAMP WHERE idempotency_key=? AND state='ENVIO_INICIADO'").bind(key).run();
   return reply({sucesso:true,request_key:key,estado:'ABERTA',location_id:pedido.location_id,
-    mensagem:'Solicitação enviada. A equipe foi notificada.'},201);
+    mensagem:linkTomTicketPendente
+     ?'Solicitação registrada. A equipe recebeu o link pelo Chat; confirmação da resposta no TomTicket pendente.'
+     :'Solicitação enviada. A equipe foi notificada.'},201);
  }catch{return reply({sucesso:false,estado:'PENDENTE_VERIFICACAO',
    mensagem:'Resultado não confirmado. Não envie novamente; a equipe verificará.'},503);}
 }
