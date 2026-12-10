@@ -44,6 +44,25 @@ async function transferenciaConfirmadaNoTomTicket(env,ticketId){
    String(info.department?.id||'')===String(env.HML_PILOT_DEPARTMENT_ID);
  }catch{return false;}
 }
+// Consulta de leitura: só confirma a resposta quando o link exato estiver nas replies do chamado.
+// Jamais publica o token nos logs ou reenvia uma resposta de resultado incerto.
+async function confirmarLinkPublicado(env,ticketId,mensagem){
+ try{
+  const url=new URL('https://api.tomticket.com/v2.0/ticket/detail');
+  url.searchParams.set('ticket_id',ticketId);
+  const r=await fetch(url.toString(),{
+   method:'GET',headers:{Authorization:'Bearer '+env.HML_TOMTICKET_TOKEN,Accept:'application/json'},
+   redirect:'manual',signal:AbortSignal.timeout(5000)
+  });
+  if(!r.ok)return false;
+  const result=await r.json();
+  if(!result||result.error===true||result.success===false||
+     String(result.data?.id||'')!==ticketId||!Array.isArray(result.data.replies))return false;
+  const norm=x=>x.replace(/\r\n/g,'\n').trim();
+  return result.data.replies.some(x=>x&&x.sender_type==='C'&&
+   typeof x.message==='string'&&norm(x.message)===norm(mensagem));
+ }catch{return false;}
+}
 async function hash(s){
  const b=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));
  return [...b].map(x=>x.toString(16).padStart(2,'0')).join('');
@@ -142,15 +161,30 @@ export async function solicitarClinicaReal(request,env={}){
     .bind(await hash(token),key,Math.floor(Date.now()/1000)+30*24*3600).run();
    if(!(linkSaved.meta?.changes>0))return uncertain(env,key,'LINKANDO','LINK_INCERTO','Link de conclusão já reservado.');
   }catch{return uncertain(env,key,'LINKANDO','LINK_INCERTO','Não foi possível criar o link de conclusão.');}
-  let insertedLink;
   // TomTicket exige multipart/form-data em /v2.0/ticket/reply/customer.
-  // Em caso de resultado incerto, nao repetir o envio automaticamente.
+  // Um resultado incerto deve ser VERIFICADO, jamais reenviado automaticamente.
+  const mensagemConclusao='🔗 CONCLUIR SOLICITAÇÃO:\n\n'+link;
   const replyForm=new FormData();
   replyForm.append('ticket_id',ticketId);
-  replyForm.append('message','🔗 CONCLUIR SOLICITAÇÃO:\n\n'+link);
-  try{insertedLink=await external(env,'reply/customer',replyForm,true);}
-  catch{return uncertain(env,key,'LINKANDO','LINK_INCERTO','Link não confirmado no TomTicket.');}
-  if(!insertedLink.ok)return uncertain(env,key,'LINKANDO','LINK_INCERTO','Link não confirmado no TomTicket.');
+  replyForm.append('message',mensagemConclusao);
+  let linkConfirmado=false;
+  try{
+   const insertedLink=await external(env,'reply/customer',replyForm,true);
+   linkConfirmado=insertedLink.ok;
+   if(!linkConfirmado)console.warn('CLINIC_LINK_REPLY_UNCERTAIN',{ticket_id:ticketId,http_status:null});
+  }catch{
+   console.warn('CLINIC_LINK_REPLY_UNCERTAIN',{ticket_id:ticketId,http_status:null});
+  }
+  if(!linkConfirmado){
+   // Duas leituras curtas cobrem atraso de propagação do TomTicket sem repetir POST.
+   for(let i=0;i<2&&!linkConfirmado;i++){
+    if(i)await new Promise(resolve=>setTimeout(resolve,450));
+    linkConfirmado=await confirmarLinkPublicado(env,ticketId,mensagemConclusao);
+   }
+   console.warn(linkConfirmado?'CLINIC_LINK_CONFIRMED_BY_DETAIL':'CLINIC_LINK_UNCONFIRMED',{ticket_id:ticketId});
+  }
+  if(!linkConfirmado)
+   return uncertain(env,key,'LINKANDO','LINK_INCERTO','Link não confirmado no TomTicket.');
   await change(db,key,'LINKANDO','LINKADO');
   await change(db,key,'LINKADO','CHAT_INICIADO');
   try{
