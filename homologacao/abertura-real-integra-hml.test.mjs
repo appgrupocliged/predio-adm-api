@@ -17,11 +17,30 @@ const env={
  HML_GOOGLE_CHAT_WEBHOOK_URL:'https://chat.googleapis.com/v1/spaces/demo/messages?key=mock&token=mock'
 };
 const old=globalThis.fetch,calls=[];
+let transferMode='normal',detailMode='match';
 if(process.argv.includes('--clinica-producao'))env.CLIGED_AMBIENTE='clinica-producao';
 globalThis.fetch=async(url,init)=>{
  calls.push({url:String(url),body:init.body});
  if(String(url).endsWith('/ticket/new'))return new Response(JSON.stringify({ticket_id:'TEST-'+(4408+calls.filter(c=>c.url.endsWith('/ticket/new')).length)}));
- if(String(url).endsWith('/ticket/transfer'))return new Response('{"success":true}');
+ if(String(url).endsWith('/ticket/transfer')){
+  if(transferMode==='timeout')throw Error('Simulação de timeout após transferência');
+  if(transferMode==='empty')return new Response('',{status:200});
+  if(transferMode==='bad-json')return new Response('{json quebrado',{status:200});
+  if(transferMode==='http-error')return new Response('{"success":false,"error":true}',{status:500});
+  return new Response('{"success":true}');
+ }
+ if(String(url).startsWith('https://api.tomticket.com/v2.0/ticket/detail?')){
+  assert.equal(init.method,'GET');
+  assert.equal(init.headers.Authorization,'Bearer mock');
+  if(detailMode==='timeout')throw Error('Consulta de detalhe indisponível');
+  if(detailMode==='http-error')return new Response('{"success":false,"error":true}',{status:502});
+  const params=new URL(String(url)).searchParams;
+  const id=params.get('ticket_id');
+  const doc={id:detailMode==='wrong-ticket'?'OUTRO-TICKET':id,
+   operator:detailMode==='missing-operator'?null:{id:detailMode==='wrong-operator'?'OUTRO-OPERADOR':env.HML_PILOT_OPERATOR_ID},
+   department:{id:detailMode==='wrong-dept'?'OUTRO-DEP':env.HML_PILOT_DEPARTMENT_ID}};
+  return new Response(JSON.stringify({error:false,success:true,data:doc}));
+ }
  if(String(url).endsWith('/ticket/reply/customer'))return new Response('{"success":true}');
  if(String(url).startsWith('https://chat.googleapis.com/'))return new Response('{"name":"ok"}');
  throw Error('External URL not expected');
@@ -93,5 +112,38 @@ try{
   assert.ok(JSON.parse(calls[offset+3].body).text.includes('Local: '+codigo+' — '+rotulo));
  }
  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM qr_requests').get().n,5);
- console.log('PASS: B.03, B.10, S.01, S.02 e S.03 integrados com mocks e flags compatíveis');
+ // Falhas intermitentes na transferência: nenhuma segunda tentativa de POST.
+ // A consulta GET /ticket/detail só autoriza seguir quando ticket, operador e departamento são idênticos.
+ for(const [codigo,ultimosDigitos,modoTransfer,modoDetalhe,liberado] of [
+  ['B.01','089','timeout','match',true],
+  ['B.02','090','bad-json','match',true],
+  ['B.04','091','http-error','match',true],
+  ['B.05','092','timeout','wrong-operator',false],
+  ['B.06','093','timeout','wrong-dept',false],
+  ['B.07','094','timeout','wrong-ticket',false],
+  ['B.08','095','empty','timeout',false],
+  ['B.09','096','timeout','missing-operator',false]
+ ]){
+  transferMode=modoTransfer;detailMode=modoDetalhe;
+  const request={...payload,idempotency_key:'00000000-0000-4000-8000-000000000'+ultimosDigitos,local_code:codigo,items:['limpeza']};
+  const start=calls.length;
+  const response=await post(request);
+  assert.equal(response.status,liberado?201:503,codigo+' status');
+  const trace=calls.slice(start);
+  assert.equal(trace.filter(x=>x.url.endsWith('/ticket/new')).length,1,codigo+' create once');
+  assert.equal(trace.filter(x=>x.url.endsWith('/ticket/transfer')).length,1,codigo+' transfer once');
+  assert.equal(trace.filter(x=>x.url.includes('/ticket/detail?')).length,1,codigo+' read detail once');
+  assert.equal(trace.filter(x=>x.url.endsWith('/ticket/reply/customer')).length,liberado?1:0,codigo+' link');
+  assert.equal(trace.filter(x=>x.url.startsWith('https://chat.googleapis.com/')).length,liberado?1:0,codigo+' chat');
+  assert.equal(trace.length,liberado?5:3,codigo+' total');
+  const state=sql.prepare('SELECT state,ticket_id FROM qr_requests WHERE idempotency_key=?').get(request.idempotency_key);
+  const stage=sql.prepare('SELECT stage FROM hml_clinic_live_dispatch WHERE request_key=?').get(request.idempotency_key);
+  assert.equal(state.state,liberado?'ABERTA':'ENVIO_INCERTO',codigo+' DB state');
+  assert.equal(stage.stage,liberado?'ATIVO':'TRANSFERENCIA_INCERTA',codigo+' dispatch stage');
+  const again=await post(request);
+  assert.equal(again.status,liberado?200:409,codigo+' anti-duplicate');
+  assert.equal(calls.length,start+trace.length,codigo+' no repeat network');
+ }
+ assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM qr_requests').get().n,13);
+ console.log('PASS: B.03, B.10, S.01-S.03 preservados; 8 cenários de transferência; 1 POST por chamado e verificação por IDs');
 }finally{globalThis.fetch=old;sql.close();}

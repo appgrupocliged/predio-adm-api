@@ -23,6 +23,27 @@ async function external(env,route,body,formData=false){
  const data=await r.json();
  return {ok:r.ok&&data.error!==true&&data.success!==false,data};
 }
+// Leitura pontual para confirmar uma transferência cujo POST não pôde ser confirmado.
+ // Nunca repete o POST /ticket/transfer nem usa nome como evidência.
+async function transferenciaConfirmadaNoTomTicket(env,ticketId){
+ try{
+  const url=new URL('https://api.tomticket.com/v2.0/ticket/detail');
+  url.searchParams.set('ticket_id',ticketId);
+  const r=await fetch(url.toString(),{
+   method:'GET',
+   headers:{Authorization:'Bearer '+env.HML_TOMTICKET_TOKEN,Accept:'application/json'},
+   redirect:'manual',signal:AbortSignal.timeout(8000)
+  });
+  if(!r.ok)return false;
+  const result=await r.json();
+  if(!result||result.error===true||result.success===false||!result.data||
+     typeof result.data!=='object'||Array.isArray(result.data))return false;
+  const info=result.data;
+  return String(info.id||'')===ticketId&&
+   String(info.operator?.id||'')===String(env.HML_PILOT_OPERATOR_ID)&&
+   String(info.department?.id||'')===String(env.HML_PILOT_DEPARTMENT_ID);
+ }catch{return false;}
+}
 async function hash(s){
  const b=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s)));
  return [...b].map(x=>x.toString(16).padStart(2,'0')).join('');
@@ -96,13 +117,19 @@ export async function solicitarClinicaReal(request,env={}){
   if(!await change(db,key,'CRIANDO','CRIADO',ticketId))
    return reply({sucesso:false,estado:'PENDENTE_VERIFICACAO',mensagem:'Chamado criado; verificação administrativa necessária.'},503);
   await change(db,key,'CRIADO','VINCULANDO');
-  let transferred;
+  let transferenciaConfirmada=false;
   try{
    const form=new FormData();form.append('ticket_id',ticketId);form.append('operator_id',env.HML_PILOT_OPERATOR_ID);
-   transferred=await external(env,'transfer',form,true);
-  }catch{return uncertain(env,key,'VINCULANDO','TRANSFERENCIA_INCERTA','Chamado criado, mas encaminhamento não confirmado.');}
-  const same=String(transferred.data?.message||'').toLowerCase().includes('same operator');
-  if(!transferred.ok&&!same)return uncertain(env,key,'VINCULANDO','TRANSFERENCIA_INCERTA','Encaminhamento não confirmado.');
+   const transferred=await external(env,'transfer',form,true);
+   const same=String(transferred.data?.message||'').toLowerCase().includes('same operator');
+   transferenciaConfirmada=transferred.ok||same;
+  }catch{
+   // Timeout, JSON inválido ou conexão interrompida: consultar, sem retransmitir.
+  }
+  if(!transferenciaConfirmada)
+   transferenciaConfirmada=await transferenciaConfirmadaNoTomTicket(env,ticketId);
+  if(!transferenciaConfirmada)
+   return uncertain(env,key,'VINCULANDO','TRANSFERENCIA_INCERTA','Encaminhamento não confirmado.');
   await change(db,key,'VINCULANDO','VINCULADO');
   // Cria link bearer de conclusão: único, não expõe o segredo na listagem pública.
   const bytes=crypto.getRandomValues(new Uint8Array(32));
