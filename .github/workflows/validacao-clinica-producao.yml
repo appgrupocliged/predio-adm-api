@@ -1,5 +1,12 @@
 name: Clinica CLIGED Producao - validacao sem deploy
 on:
+  pull_request:
+    branches:
+      - producao/clinica-macae-v1
+    paths:
+      - 'clinica-producao/**'
+      - 'homologacao/**'
+      - '.github/workflows/validacao-clinica-producao.yml'
   push:
     branches:
       - producao/clinica-macae-v1
