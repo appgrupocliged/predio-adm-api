@@ -23,9 +23,9 @@ async function external(env,route,body,formData=false){
  const data=await r.json();
  return {ok:r.ok&&data.error!==true&&data.success!==false,data,httpStatus:r.status};
 }
-// Leitura pontual para confirmar uma transferência cujo POST não pôde ser confirmado.
- // Nunca repete o POST /ticket/transfer nem usa nome como evidência.
-async function transferenciaConfirmadaNoTomTicket(env,ticketId){
+// Consulta de atribuição por IDs documentados pelo TomTicket, nunca pelo nome.
+ // Se a API não der informação suficiente, não presumir atribuição.
+async function consultarAtribuicaoNoTomTicket(env,ticketId){
  try{
   const url=new URL('https://api.tomticket.com/v2.0/ticket/detail');
   url.searchParams.set('ticket_id',ticketId);
@@ -34,15 +34,18 @@ async function transferenciaConfirmadaNoTomTicket(env,ticketId){
    headers:{Authorization:'Bearer '+env.HML_TOMTICKET_TOKEN,Accept:'application/json'},
    redirect:'manual',signal:AbortSignal.timeout(8000)
   });
-  if(!r.ok)return false;
+  if(!r.ok)return 'INDETERMINADA';
   const result=await r.json();
   if(!result||result.error===true||result.success===false||!result.data||
-     typeof result.data!=='object'||Array.isArray(result.data))return false;
+     typeof result.data!=='object'||Array.isArray(result.data)||
+     String(result.data.id||'')!==ticketId)return 'INDETERMINADA';
   const info=result.data;
-  return String(info.id||'')===ticketId&&
-   String(info.operator?.id||'')===String(env.HML_PILOT_OPERATOR_ID)&&
-   String(info.department?.id||'')===String(env.HML_PILOT_DEPARTMENT_ID);
- }catch{return false;}
+  const operador=String(info.operator?.id||'');
+  const departamento=String(info.department?.id||'');
+  return operador===String(env.HML_PILOT_OPERATOR_ID)&&
+   departamento===String(env.HML_PILOT_DEPARTMENT_ID)
+    ?'CORRETA':'DIVERGENTE';
+ }catch{return 'INDETERMINADA';}
 }
 // Consulta de leitura: só confirma a resposta quando o link exato estiver nas replies do chamado.
 // Jamais publica o token nos logs ou reenvia uma resposta de resultado incerto.
@@ -136,17 +139,34 @@ export async function solicitarClinicaReal(request,env={}){
   if(!await change(db,key,'CRIANDO','CRIADO',ticketId))
    return reply({sucesso:false,estado:'PENDENTE_VERIFICACAO',mensagem:'Chamado criado; verificação administrativa necessária.'},503);
   await change(db,key,'CRIADO','VINCULANDO');
-  let transferenciaConfirmada=false;
-  try{
-   const form=new FormData();form.append('ticket_id',ticketId);form.append('operator_id',env.HML_PILOT_OPERATOR_ID);
-   const transferred=await external(env,'transfer',form,true);
-   const same=String(transferred.data?.message||'').toLowerCase().includes('same operator');
-   transferenciaConfirmada=transferred.ok||same;
-  }catch{
-   // Timeout, JSON inválido ou conexão interrompida: consultar, sem retransmitir.
+  // Primeiro verificar a atribuição atual: não transferir um chamado já atribuído.
+  const atribuicaoInicial=await consultarAtribuicaoNoTomTicket(env,ticketId);
+  let transferenciaConfirmada=atribuicaoInicial==='CORRETA';
+  if(transferenciaConfirmada){
+   console.info('CLINIC_ASSIGNMENT_ALREADY_CORRECT',{ticket_id:ticketId});
+  }else{
+   // Em caso de atribuição divergente ou resposta inconclusiva, manter o
+   // procedimento antigo: no máximo UM POST de transferência.
+   let confirmacaoDoPost=false;
+   try{
+    const form=new FormData();form.append('ticket_id',ticketId);form.append('operator_id',env.HML_PILOT_OPERATOR_ID);
+    const transferred=await external(env,'transfer',form,true);
+    const same=String(transferred.data?.message||'').toLowerCase().includes('same operator');
+    confirmacaoDoPost=transferred.ok||same;
+   }catch{
+    // Timeout/JSON inválido: não repetir POST; consultar atribuição atual.
+   }
+   // Sempre reverificar se havia divergência; na resposta incerta, consultar
+   // mesmo quando a checagem inicial estava indisponível.
+   if(atribuicaoInicial==='DIVERGENTE'||!confirmacaoDoPost){
+    const atribuicaoFinal=await consultarAtribuicaoNoTomTicket(env,ticketId);
+    if(atribuicaoFinal==='CORRETA')transferenciaConfirmada=true;
+    else if(atribuicaoFinal==='DIVERGENTE')transferenciaConfirmada=false;
+    else transferenciaConfirmada=confirmacaoDoPost;
+   }else transferenciaConfirmada=confirmacaoDoPost;
+   if(!transferenciaConfirmada)
+    console.warn('CLINIC_ASSIGNMENT_UNCONFIRMED',{ticket_id:ticketId,atribuicaoInicial});
   }
-  if(!transferenciaConfirmada)
-   transferenciaConfirmada=await transferenciaConfirmadaNoTomTicket(env,ticketId);
   if(!transferenciaConfirmada)
    return uncertain(env,key,'VINCULANDO','TRANSFERENCIA_INCERTA','Encaminhamento não confirmado.');
   await change(db,key,'VINCULANDO','VINCULADO');
