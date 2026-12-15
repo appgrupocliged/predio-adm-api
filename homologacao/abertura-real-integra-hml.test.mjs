@@ -17,10 +17,26 @@ const env={
  HML_GOOGLE_CHAT_WEBHOOK_URL:'https://chat.googleapis.com/v1/spaces/demo/messages?key=mock&token=mock'
 };
 const old=globalThis.fetch,calls=[];
-let transferMode='normal',detailMode='match';
+let transferMode='normal',detailMode='match',precheckMode='unavailable';
+const prechecks=[];
 let replyMode='normal',replyDetailMode='confirmed',chatMode='normal';
 if(process.argv.includes('--clinica-producao'))env.CLIGED_AMBIENTE='clinica-producao';
 globalThis.fetch=async(url,init)=>{
+ // Separar GET inicial para preservar asserts antigos dos efeitos externos.
+ const preflight=String(url).startsWith('https://api.tomticket.com/v2.0/ticket/detail?')&&
+  calls.at(-1)?.url.endsWith('/ticket/new');
+ if(preflight){
+  assert.equal(init.method,'GET');
+  const id=new URL(String(url)).searchParams.get('ticket_id');
+  prechecks.push({ticket_id:id});
+  if(precheckMode==='unavailable')return new Response('{"error":true}',{status:503});
+  if(precheckMode==='bad-json')return new Response('{invalid',{status:200});
+  const data={id:precheckMode==='wrong-ticket'?'OUTRO-TICKET':id,
+   operator:precheckMode==='no-operator'?null:
+    {id:precheckMode==='wrong-operator'?'OUTRO-OPERADOR':env.HML_PILOT_OPERATOR_ID},
+   department:{id:precheckMode==='wrong-dept'?'OUTRO-DEP':env.HML_PILOT_DEPARTMENT_ID}};
+  return new Response(JSON.stringify({error:false,success:true,data}));
+ }
  calls.push({url:String(url),body:init.body});
  if(String(url).endsWith('/ticket/new'))return new Response(JSON.stringify({ticket_id:'TEST-'+(4408+calls.filter(c=>c.url.endsWith('/ticket/new')).length)}));
  if(String(url).endsWith('/ticket/transfer')){
@@ -209,5 +225,46 @@ try{
   assert.equal(repeat.status,liberado?200:409,codigo+' idempotent');
   assert.equal(calls.length,start+trace.length,codigo+' no repeated external calls');
  }
- console.log('PASS: Clínica: abertura, transferência e link incerto; confirmação por replies exatas e nenhuma duplicação');
+ // Cenários novos: já atribuído -> NÃO transferir; divergente -> transferir e reverificar.
+ transferMode='normal';detailMode='match';replyMode='normal';chatMode='normal';
+ const atribuicoes=[
+  ['B.01','match','match','normal',true,0,0],
+  ['B.02','wrong-operator','match','normal',true,1,1],
+  ['B.03','wrong-dept','match','normal',true,1,1],
+  ['B.04','wrong-operator','wrong-operator','normal',false,1,1],
+  ['B.05','unavailable','match','normal',true,1,0],
+  ['B.06','wrong-dept','match','timeout',true,1,1],
+  ['B.07','wrong-dept','wrong-dept','timeout',false,1,1],
+  ['B.08','bad-json','match','normal',true,1,0],
+  ['B.09','wrong-ticket','match','normal',true,1,0]
+ ];
+ for(let i=0;i<atribuicoes.length;i++){
+  const [codigo,antes,depois,transfer,ok,transferCount,afterReads]=atribuicoes[i];
+  precheckMode=antes;detailMode=depois;transferMode=transfer;
+  const id='00000000-0000-4000-8000-'+String(150+i).padStart(12,'0');
+  sql.prepare('DELETE FROM hml_clinic_live_rate WHERE location_id=?').run('CLI-MCE:'+codigo);
+  const start=calls.length, before=prechecks.length;
+  const request={...payload,idempotency_key:id,local_code:codigo,items:['limpeza']};
+  const response=await post(request);
+  assert.equal(response.status,ok?201:503,codigo+' result');
+  const trace=calls.slice(start),find=x=>trace.filter(c=>c.url.includes(x)).length;
+  assert.equal(prechecks.length,before+1,codigo+' initial read once');
+  assert.equal(prechecks.at(-1).ticket_id,
+   sql.prepare('SELECT ticket_id FROM qr_requests WHERE idempotency_key=?').get(id).ticket_id,codigo+' correct ticket');
+  assert.equal(find('/ticket/new'),1,codigo+' one create');
+  assert.equal(find('/ticket/transfer'),transferCount,codigo+' unnecessary transfer skipped');
+  assert.equal(find('/ticket/detail?'),afterReads,codigo+' post verification');
+  assert.equal(find('/ticket/reply/customer'),ok?1:0,codigo+' link');
+  assert.equal(find('https://chat.googleapis.com/'),ok?1:0,codigo+' notification');
+  const state=sql.prepare('SELECT state FROM qr_requests WHERE idempotency_key=?').get(id)?.state;
+  const stage=sql.prepare('SELECT stage FROM hml_clinic_live_dispatch WHERE request_key=?').get(id)?.stage;
+  assert.equal(state,ok?'ABERTA':'ENVIO_INCERTO',codigo+' DB state');
+  assert.equal(stage,ok?'ATIVO':'TRANSFERENCIA_INCERTA',codigo+' dispatch stage');
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM hml_real_completion_links WHERE request_key=?').get(id).n,ok?1:0,codigo+' links');
+  const again=await post(request);
+  assert.equal(again.status,ok?200:409,codigo+' idempotency');
+  assert.equal(prechecks.length,before+1,codigo+' no duplicate verification');
+  assert.equal(calls.length,start+trace.length,codigo+' no retry');
+ }
+ console.log('PASS: Clínica: atribuição prévia correta/divergente/inconclusiva, sem transferência redundante');
 }finally{globalThis.fetch=old;sql.close();}
